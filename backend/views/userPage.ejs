@@ -56,13 +56,13 @@
 
             <h2>Doctor Profile</h2>
             <input class="editable" id="email" name="email"value="<%=user.email%>" readonly>
-            <input class="editable" value="Pulmonologist | City Hospital" readonly>
+            <input class="editable" value="<%= user.username %>" readonly>
 
             <form method="get" action="/doctorProfile/<%=user._id%>/edit" >
                 <button >Edit Profile</button>
             </form>
 
-            <button onclick="saveProfile()">Save Profile</button>
+
 
             <div class="stats">
 
@@ -72,7 +72,7 @@
                 </div>
 
                 <div>
-                    <h2 id="totalScans">0</h2>
+                    <h2 id="totalScans"><%= user.scanCount || 0 %></h2>
                     <p>Scans Analyzed</p>
                 </div>
 
@@ -97,18 +97,6 @@
     </section>
 
 
-    <!-- DASHBOARD STATS -->
-
-    <section class="dashboard-stats">
-
-        <div class="card">Total Patients <h2 id="totalPatients">  <%= totalPatients%> </h2>
-        </div>
-        <div class="card">Total Scans <h2 id="totalScans">4</h2>
-        </div>
-       
-    </section>
-
-
     <!-- PATIENT LIST -->
 
       <section class="table-section">
@@ -121,7 +109,7 @@
                     <th>Name</th>
                     <th>Age</th>
                     <th>Gender</th>
-                    <th>Scan Type</th>
+                    <th>Recorded Diagnosis</th>
                     <th>Action</th>
                 
                 </tr>
@@ -135,9 +123,9 @@
                          <td><%= patient.name%></td>
                             <td><%= patient.age%></td>
                             <td> <%= patient.gender%> </td>
-                            <td>CT/X RAY</td>
+                            <td><%= patient.diagnosis || "Not recorded" %></td>
                              <td class="action">
-                                 <a class="view" href="/patient">View</a>
+                                 <a class="view" href="/patient/<%= patient._id %>">View</a>
             
                             </td>
                         
@@ -166,22 +154,6 @@
         <a href="/scan" class="analyze"> Analyze Scan</a>
 
     </section>
-
-
-    <!-- RESULT SECTION -->
-
-    <section class="results">
-
-        <div class="ai-result">
-
-            <h3>AI Diagnosis Model Accuracy 81%(approax)</h3>
-
-            
-        </div>
-
-    </section>
-
-
 
 
     <script src="userpage.js"></script>

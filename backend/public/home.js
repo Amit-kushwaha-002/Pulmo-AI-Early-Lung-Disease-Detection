@@ -38,47 +38,6 @@ document.querySelectorAll("nav a").forEach(anchor => {
 
 
 
-//   COUNTER ANIMATION
-
-
-function animateCounter(id, target) {
-
-    let element = document.getElementById(id);
-
-    if (!element) return;
-
-    let count = 0;
-
-    let speed = target / 200;
-
-    let counter = setInterval(function () {
-
-        count += speed;
-
-        if (count >= target) {
-            element.innerText = target;
-            clearInterval(counter);
-        }
-        else {
-            element.innerText = Math.floor(count);
-        }
-
-    }, 10);
-
-}
-
-
-//    RUN COUNTERS ON LOAD
-
-window.addEventListener("load", function () {
-
-    animateCounter("patients", 120);
-    animateCounter("scans", 350);
-    animateCounter("reports", 300);
-
-});
-
-
 //    IMAGE SLIDER
 
 let slideIndex = 0;

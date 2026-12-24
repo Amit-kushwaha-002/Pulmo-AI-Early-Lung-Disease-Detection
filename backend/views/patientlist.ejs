@@ -59,6 +59,7 @@
                 <option>All</option>
                 <option>Male</option>
                 <option>Female</option>
+                <option>Other</option>
             </select>
 
             <!-- SORT BUTTON -->
@@ -83,7 +84,7 @@
                     <th>Name</th>
                     <th>Age</th>
                     <th>Gender</th>
-                    <th>Scan Type</th>
+                    <th>Recorded Diagnosis</th>
                     
                     <th>Action</th>
                 </tr>
@@ -97,10 +98,10 @@
                          <td><%= patient.name%></td>
                             <td><%= patient.age%></td>
                             <td> <%= patient.gender%> </td>
-                            <td>CT/X RAY</td>
+                            <td><%= patient.diagnosis || "Not recorded" %></td>
                         
                             <td class="action">
-                                 <a class="view" href="/patient">View</a>
+                                 <a class="view" href="/patient/<%= patient._id %>">View</a>
 
                                 <form method="post" action="/patientlist/<%=patient._id %>?_method=DELETE">
                                     <button >Delete</button>

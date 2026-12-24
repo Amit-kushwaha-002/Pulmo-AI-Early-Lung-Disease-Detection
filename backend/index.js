@@ -398,8 +398,15 @@ app.get("/settings", requireDoctor, (req, res) => {
   res.render("settings.ejs");
 });
 
-app.get("/patient", requireDoctor, (req, res) => {
-  res.render("patient.ejs");
+app.get("/patient", requireDoctor, (req, res) => res.redirect("/patientlist"));
+app.get("/patient/:id", requireDoctor, async (req, res) => {
+  try {
+    const patient = await Patient.findOne({ _id: req.params.id, doctor: req.doctor._id });
+    if (!patient) return res.status(404).send("Patient not found");
+    res.render("patient.ejs", { patient });
+  } catch (err) {
+    res.status(err.name === "CastError" ? 400 : 500).send("Error loading patient");
+  }
 });
 
 app.get("/scan", (req, res) => {
@@ -463,6 +470,7 @@ app.post("/predict", requireDoctor, (req, res, next) => {
       result = await runLocalPrediction(req.file.path);
     }
     if (!validPrediction(result)) throw new Error("Invalid inference response");
+    await User.updateOne({ _id: req.doctor._id }, { $inc: { scanCount: 1 } }).catch(err => console.warn("Scan count update failed:", err.name));
     res.json(result);
   } catch (err) {
     console.error("Prediction request failed:", err.name);
