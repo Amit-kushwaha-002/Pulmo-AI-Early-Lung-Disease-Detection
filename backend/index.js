@@ -105,7 +105,7 @@ app.get(["/health", "/api/health"], async (req, res) => {
     try { await connectDB(); database = "connected"; } catch {}
   }
   const authentication = authConfigured() ? "configured" : "not_configured";
-  const ai = process.env.AI_API_URL ? "remote_configured" : process.env.VERCEL ? "not_configured" : "local_unverified";
+  const ai = process.env.AI_API_URL ? (process.env.AI_SERVICE_TOKEN ? "remote_configured" : "token_not_configured") : process.env.VERCEL ? "not_configured" : "local_unverified";
   const ready = database === "connected" && authentication === "configured";
   res.status(ready ? 200 : 503).json({ status: ready ? "ok" : "degraded", database, authentication, ai });
 });
@@ -416,7 +416,7 @@ function runLocalPrediction(filePath) {
 }
 
 app.post("/predict", requireDoctor, (req, res, next) => {
-  if (process.env.VERCEL && !process.env.AI_API_URL) {
+  if ((process.env.VERCEL && !process.env.AI_API_URL) || (process.env.AI_API_URL && !process.env.AI_SERVICE_TOKEN)) {
     return res.status(503).json({ status: "AI Service Not Configured", message: "The prediction service is not connected yet. No analysis was performed." });
   }
   next();
@@ -431,7 +431,13 @@ app.post("/predict", requireDoctor, (req, res, next) => {
     if (process.env.AI_API_URL) {
       const formData = new FormData();
       formData.append("file", new Blob([fileBuffer], { type: jpeg ? "image/jpeg" : "image/png" }), jpeg ? "scan.jpg" : "scan.png");
-      const aiRes = await fetch(process.env.AI_API_URL, { method: "POST", body: formData, signal: AbortSignal.timeout(30000), redirect: "error" });
+      const endpoint = new URL(process.env.AI_API_URL);
+      if (process.env.VERCEL && endpoint.protocol !== "https:") throw new Error("Production inference requires HTTPS");
+      const aiRes = await fetch(endpoint, {
+        method: "POST", body: formData,
+        headers: { Authorization: "Bearer " + process.env.AI_SERVICE_TOKEN },
+        signal: AbortSignal.timeout(30000), redirect: "error"
+      });
       if (!aiRes.ok) throw new Error("Inference service returned an error");
       result = await aiRes.json();
     } else {
