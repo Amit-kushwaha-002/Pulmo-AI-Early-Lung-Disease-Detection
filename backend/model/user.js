@@ -1,14 +1,18 @@
 const mongoose = require("mongoose");
 
-const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/authtestapp";
-
-// Cached connection for Serverless environments (e.g. Vercel)
-if (mongoose.connection.readyState === 0) {
-  mongoose.connect(MONGO_URI, {
-    serverSelectionTimeoutMS: 5000
-  })
-    .then(() => console.log("MongoDB connected successfully to:", MONGO_URI.split("@").pop()))
-    .catch(err => console.warn("MongoDB connection warning:", err.message));
+const databaseConfigured = () => Boolean(process.env.MONGO_URI || process.env.MONGODB_URI || !process.env.VERCEL);
+let pendingConnection;
+async function connectDB() {
+  if (mongoose.connection.readyState === 1) return mongoose;
+  if (pendingConnection) return pendingConnection;
+  const uri = process.env.MONGO_URI || process.env.MONGODB_URI || (!process.env.VERCEL ? "mongodb://127.0.0.1:27017/authtestapp" : "");
+  if (!uri) throw new Error("Database is not configured");
+  pendingConnection = mongoose.connect(uri, {
+    serverSelectionTimeoutMS: 5000,
+    maxPoolSize: 5,
+    bufferCommands: false
+  }).then(() => mongoose).finally(() => { pendingConnection = undefined; });
+  return pendingConnection;
 }
 
 // User schema
@@ -44,4 +48,4 @@ const contactSchema = new mongoose.Schema({
 
 const Contact = mongoose.models.Contact || mongoose.model("Contact", contactSchema);
 
-module.exports = { User, Patient, Contact };
+module.exports = { User, Patient, Contact, connectDB, databaseConfigured };

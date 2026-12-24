@@ -15,130 +15,54 @@ function previewScan(event) {
 
    }
 
-   reader.readAsDataURL(event.target.files[0]);
+   if (event.target.files[0]) reader.readAsDataURL(event.target.files[0]);
 
 }
 
 
-/* =========================
-   SIMULATE FILE UPLOAD
-========================= */
+// Display only actual model responses, and never infer risk from error text.
+function showScanResult(finding, probability, risk, diagnosis) {
+  document.getElementById("finding").textContent = "Finding: " + finding;
+  document.getElementById("probability").textContent = "Model output: " + probability;
+  document.getElementById("risk").textContent = "Risk level: " + risk;
+  document.getElementById("diagnosis").textContent = "Interpretation: " + diagnosis;
+}
 
 async function uploadScan() {
   const file = document.getElementById("scanFile").files[0];
-  if (!file) {
-    alert("Please select a scan image first!");
-    return;
-  }
+  if (!file) return alert("Please select a scan image first!");
+  if (file.size > 4 * 1024 * 1024) return alert("Please select an image under 4 MB.");
 
-  // Show loader
-  document.getElementById("aiLoader").style.display = "block";
-
+  const loader = document.getElementById("aiLoader");
+  loader.style.display = "block";
+  showScanResult("Analyzing...", "Pending", "Not assessed", "Waiting for model");
   const formData = new FormData();
   formData.append("file", file);
 
   try {
-    const res = await fetch("/predict", {
-      method: "POST",
-      body: formData
-    });
-
+    const res = await fetch("/predict", { method: "POST", body: formData });
     const data = await res.json();
-
-    // Hide loader
-    document.getElementById("aiLoader").style.display = "none";
-
-    // Update result section
-    document.getElementById("finding").innerHTML =
-      `<b>Finding:</b> ${data.status}`;
-
-    if (data.predictions) {
-      document.getElementById("probability").innerHTML =
-        `<b>Probability:</b><br>${data.predictions.join("<br>")}`;
-    } else {
-      document.getElementById("probability").innerHTML =
-        `<b>Probability:</b> ${data.top_prediction}`;
+    if (!res.ok || !["Disease Detected", "Normal / Low Risk"].includes(data.status)) {
+      showScanResult(data.message || "Prediction unavailable.", "Unavailable", "Not assessed", "No analysis performed");
+      return;
     }
-
-    document.getElementById("risk").innerHTML =
-      `<b>Risk Level:</b> ${
-        data.status.includes("Disease") ? "High Risk" : "Low Risk"
-      }`;
-
-    document.getElementById("diagnosis").innerHTML =
-      `<b>Suggested Diagnosis:</b> ${data.status}`;
-
-  } catch (err) {
-    document.getElementById("aiLoader").style.display = "none";
-    alert("Error: " + err);
+    const positive = data.status === "Disease Detected";
+    const scores = positive ? data.predictions.join(" | ") : data.top_prediction;
+    showScanResult(positive ? "Model flagged possible findings" : "No finding above model threshold",
+      scores, "Not clinically assessed", "Research model output only. A qualified clinician must review the scan.");
+  } catch {
+    showScanResult("Prediction unavailable", "Unavailable", "Not assessed", "No analysis performed");
+  } finally {
+    loader.style.display = "none";
   }
 }
 
-/* =========================
-   AI SCAN ANALYSIS
-========================= */
-
-function startAIScan() {
-
-   let loader = document.getElementById("aiLoader");
-
-   loader.style.display = "block";
-
-   setTimeout(function () {
-
-      loader.style.display = "none";
-
-      showResult();
-
-   }, 3000);
-
-}
-
-
-/* =========================
-   SCAN RESULT SIMULATION
-========================= */
-
-function showResult() {
-
-   // let resultBox = document.getElementById("scanResult");
-
-   let probability = Math.random();
-
-   if (probability > 0.6) {
-
-      resultBox.innerText = "Result: No Lung Disease Detected";
-      resultBox.style.color = "green";
-
-   }
-   else {
-
-      resultBox.innerText = "Result: Possible Lung Disease Detected";
-      resultBox.style.color = "red";
-
-   }
-
-   // resultBox.style.display = "block";
-
-}
-
-
-/* =========================
-   REMOVE FILE
-========================= */
-
 function removeFile() {
-
-   document.getElementById("scanFile").value = "";
-
-   document.getElementById("scanPreview").style.display = "none";
-
-   document.getElementById("scanResult").style.display = "none";
-
-   document.getElementById("uploadProgress").style.width = "0%";
-
+  document.getElementById("scanFile").value = "";
+  document.getElementById("scanPreview").style.display = "none";
+  document.getElementById("uploadProgress").style.width = "0%";
+  showScanResult("Waiting...", "Waiting...", "Not assessed", "Waiting for model");
 }
-
 
 /* =========================
    NOTIFICATION POPUP

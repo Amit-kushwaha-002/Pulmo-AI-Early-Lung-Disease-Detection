@@ -1,6 +1,5 @@
 const express = require('express');
 const app = express();
-const cors = require("cors");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
@@ -21,24 +20,73 @@ if (process.loadEnvFile) {
 }
 
 const ExpressError = require("./ExpressError");
-const { User, Patient, Contact } = require("./model/user");
+const { User, Patient, Contact, connectDB, databaseConfigured } = require("./model/user");
+const { randomInt } = require("node:crypto");
 
 const port = process.env.PORT || 3000;
-const JWT_SECRET = process.env.JWT_SECRET || "pulmo_ai_jwt_secret_key";
+const JWT_SECRET = process.env.JWT_SECRET;
+const authConfigured = () => Boolean(JWT_SECRET && JWT_SECRET.length >= 32);
+const cookieOptions = { httpOnly: true, secure: Boolean(process.env.VERCEL || process.env.NODE_ENV === "production"), sameSite: "lax", path: "/", maxAge: 8 * 60 * 60 * 1000 };
+const uploadDir = path.join(os.tmpdir(), "pulmo-ai-uploads");
+fs.mkdirSync(uploadDir, { recursive: true });
+const upload = multer({
+  dest: uploadDir,
+  limits: { fileSize: 4 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => {
+    if (!["image/jpeg", "image/png"].includes(file.mimetype)) {
+      return cb(new ExpressError(400, "Please upload a JPEG or PNG image."));
+    }
+    cb(null, true);
+  }
+});
+const otpStore = new Map();
+const localOTPEnabled = !process.env.VERCEL && process.env.NODE_ENV !== "production" && process.env.DEV_LOG_OTP === "true";
 
-// Safe upload directory for local & serverless (Vercel)
-const uploadDir = process.env.VERCEL 
-  ? path.join(os.tmpdir(), "uploads") 
-  : path.join(__dirname, "public", "uploads");
-
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
+function signSession(res, user) {
+  const token = jwt.sign({ sub: String(user._id) }, JWT_SECRET, { algorithm: "HS256", expiresIn: "8h" });
+  res.cookie("token", token, cookieOptions);
 }
 
-const upload = multer({ dest: uploadDir });
+async function requireDatabase(req, res, next) {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    console.warn("Database unavailable:", err.name);
+    if (req.is("application/json")) {
+      return res.status(503).json({ success: false, error: "Database unavailable", message: "Database unavailable. Please try again later." });
+    }
+    return res.status(503).send("Database unavailable. Please try again later.");
+  }
+}
 
-// In-memory OTP storage for password resets (email -> { otp, expiresAt })
-const otpStore = new Map();
+function requireAuthConfig(req, res, next) {
+  if (!authConfigured()) return res.status(503).send("Authentication is not configured.");
+  next();
+}
+
+async function requireDoctor(req, res, next) {
+  if (!authConfigured()) return res.status(503).send("Authentication is not configured.");
+  let decoded;
+  try {
+    decoded = jwt.verify(req.cookies.token || "", JWT_SECRET, { algorithms: ["HS256"] });
+    if (!decoded.sub) throw new Error("Missing session subject");
+  } catch {
+    if (req.path === "/predict") return res.status(401).json({ status: "Authentication Required", message: "Please sign in before uploading an image." });
+    return res.redirect("/login");
+  }
+  try {
+    await connectDB();
+    const doctor = await User.findById(decoded.sub).select("-password");
+    if (!doctor) return res.redirect("/login");
+    req.doctor = doctor;
+    next();
+  } catch (err) {
+    console.warn("Doctor session lookup failed:", err.name);
+    if (req.path === "/predict") return res.status(503).json({ status: "Service Unavailable", message: "Database unavailable." });
+    return res.status(503).send("Database unavailable.");
+  }
+}
 
 // View engine & static setup
 app.set("views", path.join(__dirname, "views"));
@@ -46,9 +94,21 @@ app.set("view engine", "ejs");
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, "public")));
 app.use(express.json());
-app.use(cors());
+// Same-origin application; do not enable cross-origin credential access.
 app.use(cookieParser());
 app.use(methodOverride("_method"));
+
+// Operational checks; do not disclose connection strings or secret values.
+app.get(["/health", "/api/health"], async (req, res) => {
+  let database = databaseConfigured() ? "unavailable" : "not_configured";
+  if (databaseConfigured()) {
+    try { await connectDB(); database = "connected"; } catch {}
+  }
+  const authentication = authConfigured() ? "configured" : "not_configured";
+  const ai = process.env.AI_API_URL ? "remote_configured" : process.env.VERCEL ? "not_configured" : "local_unverified";
+  const ready = database === "connected" && authentication === "configured";
+  res.status(ready ? 200 : 503).json({ status: ready ? "ok" : "degraded", database, authentication, ai });
+});
 
 // Root & Home routes
 app.get("/", (req, res) => {
@@ -64,7 +124,7 @@ app.get("/contact", (req, res) => {
   res.render("contact.ejs");
 });
 
-app.post('/contact', async (req, res) => {
+app.post('/contact', requireDatabase, async (req, res) => {
   try {
     const { name, email, message } = req.body;
     if (!name || !email || !message) {
@@ -83,12 +143,12 @@ app.get("/signup", (req, res) => {
   res.render("signup");
 });
 
-app.post("/signup", async (req, res) => {
+app.post("/signup", requireAuthConfig, requireDatabase, async (req, res) => {
   try {
-    const { username, email, password, confirmPassword } = req.body;
+    const { username, email, password, confirmPassword } = req.body || {};
 
     // Basic validation
-    if (!username || !email || !password) {
+    if (typeof username !== "string" || !username.trim() || typeof email !== "string" || !email.trim() || typeof password !== "string" || !password) {
       return res.status(400).send("All fields are required");
     }
 
@@ -97,7 +157,7 @@ app.post("/signup", async (req, res) => {
     }
 
     // Check if user already exists
-    const existingUser = await User.findOne({ email: email.toLowerCase() });
+    const existingUser = await User.findOne({ email: email.trim().toLowerCase() });
     if (existingUser) {
       return res.status(400).send("Email already registered");
     }
@@ -108,14 +168,10 @@ app.post("/signup", async (req, res) => {
     // Save new user
     const newUser = await User.create({
       username,
-      email: email.toLowerCase(),
+      email: email.trim().toLowerCase(),
       password: hash
     });
-    console.log("New user saved:", newUser.email);
-
-    // Generate token
-    const token = jwt.sign({ email: newUser.email }, JWT_SECRET);
-    res.cookie("token", token);
+    signSession(res, newUser);
 
     // Redirect to profile
     res.redirect("/doctorprofile");
@@ -129,28 +185,23 @@ app.get("/login", (req, res) => {
   res.render("login");
 });
 
-app.post("/login", async function(req, res) {
+app.post("/login", requireAuthConfig, requireDatabase, async (req, res) => {
   try {
-    const user = await User.findOne({ email: req.body.email ? req.body.email.toLowerCase() : "" });
-    if (!user) return res.send("Invalid email or password");
-
-    bcrypt.compare(req.body.password, user.password, function(err, result) {
-      if (result) {
-        const token = jwt.sign({ email: user.email }, JWT_SECRET);
-        res.cookie("token", token);
-        res.redirect("/doctorprofile");
-      } else {
-        res.send("Invalid email or password");
-      }
-    });
+    const { email, password } = req.body || {};
+    if (typeof email !== "string" || typeof password !== "string") return res.status(400).send("Email and password are required");
+    const user = await User.findOne({ email: email.trim().toLowerCase() });
+    if (!user || !await bcrypt.compare(password, user.password)) return res.status(401).send("Invalid email or password");
+    signSession(res, user);
+    res.redirect("/doctorprofile");
   } catch (err) {
-    console.error("Login error:", err);
+    console.error("Login error:", err.name);
     res.status(500).send("Error logging in");
   }
 });
 
 app.get("/logout", (req, res) => {
-  res.cookie("token", "");
+  const { maxAge, ...clearOptions } = cookieOptions;
+  res.clearCookie("token", clearOptions);
   res.redirect("/");
 });
 
@@ -159,7 +210,10 @@ app.get("/forgot-password", (req, res) => {
   res.render("forgot.ejs");
 });
 
-app.post("/send-otp", async (req, res) => {
+app.post("/send-otp", (req, res, next) => {
+  if (!localOTPEnabled) return res.status(503).json({ success: false, message: "Password reset email service is not configured." });
+  next();
+}, requireDatabase, async (req, res) => {
   try {
     const { email } = req.body;
     if (!email) {
@@ -173,7 +227,7 @@ app.post("/send-otp", async (req, res) => {
     }
 
     // Generate a 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = randomInt(100000, 1000000).toString();
     const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
 
     otpStore.set(normalizedEmail, { otp, expiresAt });
@@ -187,6 +241,7 @@ app.post("/send-otp", async (req, res) => {
 });
 
 app.post("/verify-otp", (req, res) => {
+  if (!localOTPEnabled) return res.status(503).json({ success: false, message: "Password reset email service is not configured." });
   try {
     const { email, otp } = req.body;
     if (!email || !otp) {
@@ -215,7 +270,10 @@ app.post("/verify-otp", (req, res) => {
   }
 });
 
-app.post("/reset-password", async (req, res) => {
+app.post("/reset-password", (req, res, next) => {
+  if (!localOTPEnabled) return res.status(503).json({ success: false, message: "Password reset email service is not configured." });
+  next();
+}, requireDatabase, async (req, res) => {
   try {
     const { email, otp, newPassword } = req.body;
     if (!email || !otp || !newPassword) {
@@ -244,135 +302,72 @@ app.post("/reset-password", async (req, res) => {
   }
 });
 
-// Edit profile
-app.get("/doctorProfile/:id/edit", async (req, res) => {
-  try {
-    const { id } = req.params;
-    const user = await User.findById(id);
-    if (!user) return res.status(404).send("User not found");
-    res.render("edit.ejs", { user });
-  } catch (err) {
-    res.status(500).send("Error loading edit page");
-  }
+// Edit profile (authenticated doctor can only access their own profile)
+app.get("/doctorProfile/:id/edit", requireDoctor, (req, res) => {
+  if (req.params.id !== String(req.doctor._id)) return res.status(403).send("Forbidden");
+  res.render("edit.ejs", { user: req.doctor });
 });
 
-app.put("/doctorProfile/:id", async (req, res) => {
+app.put("/doctorProfile/:id", requireDoctor, async (req, res) => {
+  if (req.params.id !== String(req.doctor._id)) return res.status(403).send("Forbidden");
   try {
-    const { id } = req.params;
-    const { email: newemail } = req.body;
-    const updatedUser = await User.findByIdAndUpdate(
-      id,
-      { email: newemail.toLowerCase() },
-      { runValidators: true, returnDocument: "after" }
-    );
-
-    const token = jwt.sign({ email: updatedUser.email }, JWT_SECRET);
-    res.cookie("token", token);
+    const { email } = req.body || {};
+    if (typeof email !== "string" || !email.trim()) return res.status(400).send("Email is required");
+    await User.findByIdAndUpdate(req.doctor._id, { email: email.trim().toLowerCase() }, { runValidators: true });
     res.redirect("/doctorprofile");
   } catch (err) {
-    console.error("Profile update error:", err);
-    res.status(500).send("Error updating profile");
+    res.status(err.code === 11000 ? 409 : 500).send("Error updating profile");
   }
 });
 
-// Doctor Profile
-app.get("/doctorprofile", async (req, res) => {
+app.get("/doctorprofile", requireDoctor, async (req, res) => {
   try {
-    const token = req.cookies.token;
-    if (!token) {
-      return res.redirect("/login");
-    }
-
-    const decoded = jwt.verify(token, JWT_SECRET);
-    const doctor = await User.findOne({ email: decoded.email });
-
-    if (!doctor) {
-      return res.status(404).send("User not found");
-    }
+    const doctor = req.doctor;
     const patients = await Patient.find({ doctor: doctor._id });
-    const totalPatients = await Patient.countDocuments({ doctor: doctor._id });
-
-    res.render("userPage", { user: doctor, patients, totalPatients });
+    res.render("userPage", { user: doctor, patients, totalPatients: patients.length });
   } catch (err) {
-    console.error("Error loading doctor profile:", err);
-    res.redirect("/login");
+    console.error("Error loading doctor profile:", err.name);
+    res.status(500).send("Error loading doctor profile");
   }
 });
 
-// Patient routes
-app.get("/addPatient", async (req, res) => {
+app.get("/addPatient", requireDoctor, (req, res) => res.render("add-patient.ejs"));
+
+app.post("/addPatient", requireDoctor, async (req, res) => {
   try {
-    const token = req.cookies.token;
-    if (!token) {
-      return res.redirect("/login");
-    }
-    res.render("add-patient.ejs");
-  } catch (err) {
-    res.status(400).send("Page not found");
-  }
-});
-
-app.post("/addPatient", async (req, res) => {
-  try {
-    const token = req.cookies.token;
-    let doctorId = null;
-
-    if (token) {
-      const decoded = jwt.verify(token, JWT_SECRET);
-      const doctor = await User.findOne({ email: decoded.email });
-      if (doctor) doctorId = doctor._id;
-    }
-
-    // Calculate age from dob
-    const dob = new Date(req.body.dob);
+    const { name, dob: dateOfBirth, gender, diagnosis } = req.body || {};
+    const dob = new Date(dateOfBirth);
     const today = new Date();
+    if (!name || !gender || Number.isNaN(dob.getTime()) || dob > today) return res.status(400).send("Valid name, date of birth and gender are required");
     let age = today.getFullYear() - dob.getFullYear();
     const m = today.getMonth() - dob.getMonth();
-    if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) {
-      age--;
-    }
+    if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) age--;
 
-    const patient = new Patient({
-      name: req.body.name,
-      dob: dob,
-      age: isNaN(age) ? undefined : age,
-      gender: req.body.gender,
-      diagnosis: req.body.diagnosis,
-      doctor: doctorId
-    });
-
-    await patient.save();
+    await Patient.create({ name, dob, age, gender, diagnosis, doctor: req.doctor._id });
     res.redirect("/patientlist");
   } catch (err) {
-    console.error("Error adding patient:", err);
-    res.status(500).send("Error adding patient");
+    console.error("Error adding patient:", err.name);
+    res.status(err.name === "ValidationError" ? 400 : 500).send("Error adding patient");
   }
 });
 
-app.get("/patientlist", async (req, res) => {
+app.get("/patientlist", requireDoctor, async (req, res) => {
   try {
-    const token = req.cookies.token;
-    if (!token) return res.redirect("/login");
-
-    const decoded = jwt.verify(token, JWT_SECRET);
-    const doctor = await User.findOne({ email: decoded.email });
-    if (!doctor) return res.status(404).send("Doctor not found");
-
-    const patients = await Patient.find({ doctor: doctor._id });
+    const patients = await Patient.find({ doctor: req.doctor._id });
     res.render("patientlist.ejs", { patients });
   } catch (err) {
-    console.error("Error loading patient list:", err);
+    console.error("Error loading patient list:", err.name);
     res.status(500).send("Error loading patient list");
   }
 });
 
-app.delete("/patientlist/:id", async (req, res) => {
+app.delete("/patientlist/:id", requireDoctor, async (req, res) => {
   try {
-    const { id } = req.params;
-    await Patient.findByIdAndDelete(id);
+    const patient = await Patient.findOneAndDelete({ _id: req.params.id, doctor: req.doctor._id });
+    if (!patient) return res.status(404).send("Patient not found");
     res.redirect("/doctorprofile");
   } catch (err) {
-    res.status(500).send("Error deleting patient");
+    res.status(err.name === "CastError" ? 400 : 500).send("Error deleting patient");
   }
 });
 
@@ -380,11 +375,11 @@ app.get("/about", (req, res) => {
   res.render("about.ejs");
 });
 
-app.get("/settings", (req, res) => {
+app.get("/settings", requireDoctor, (req, res) => {
   res.render("settings.ejs");
 });
 
-app.get("/patient", (req, res) => {
+app.get("/patient", requireDoctor, (req, res) => {
   res.render("patient.ejs");
 });
 
@@ -392,138 +387,71 @@ app.get("/scan", (req, res) => {
   res.render("scan.ejs", { result: null });
 });
 
-// Prediction API
-app.post("/predict", upload.single("file"), async (req, res) => {
-  try {
-    if (!req.file) {
-      return res.status(400).json({
-        status: "No File Uploaded"
-      });
-    }
+// Prediction API: forward a temporary image to a configured inference service, or run the model locally.
+function validPrediction(result) {
+  return result && (
+    (result.status === "Disease Detected" && Array.isArray(result.predictions) && result.predictions.every(x => typeof x === "string")) ||
+    (result.status === "Normal / Low Risk" && typeof result.top_prediction === "string")
+  );
+}
 
-    const filePath = req.file.path;
-    console.log("Uploaded File for Prediction:", filePath);
-
-    // 1. If remote AI API URL is configured (e.g. Render / Hugging Face Spaces microservice)
-    if (process.env.AI_API_URL) {
-      try {
-        const fileBuffer = fs.readFileSync(filePath);
-        const blob = new Blob([fileBuffer]);
-        const formData = new FormData();
-        formData.append("file", blob, req.file.originalname || "scan.png");
-
-        const aiRes = await fetch(process.env.AI_API_URL, {
-          method: "POST",
-          body: formData
-        });
-        const result = await aiRes.json();
-        return res.json(result);
-      } catch (remoteErr) {
-        console.error("Remote AI service error:", remoteErr);
-        return res.status(502).json({
-          status: "Error",
-          message: "Remote AI service failed: " + remoteErr.message
-        });
-      }
-    }
-
-    // 2. Vercel Serverless check: if in serverless and no AI_API_URL configured
-    if (process.env.VERCEL && !process.env.PYTHON_PATH) {
-      return res.status(503).json({
-        status: "AI Service Not Configured",
-        message: "Actual AI inference requires connecting a dedicated model microservice. Please configure AI_API_URL in your Vercel Environment Variables pointing to your hosted AI service (e.g. Render/HuggingFace)."
-      });
-    }
-
-    // 3. Local Python Execution (TensorFlow)
-    const pythonFile = path.join(__dirname, "../AI/model/predict.py");
-
-    let pythonBin = process.env.PYTHON_PATH;
-    if (!pythonBin) {
-      const candidates = [
-        "C:\\Users\\amit0\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
-        "python",
-        "python3"
-      ];
-      for (const candidate of candidates) {
-        if (candidate.includes(":\\")) {
-          if (fs.existsSync(candidate)) {
-            pythonBin = candidate;
-            break;
-          }
-        } else {
-          pythonBin = candidate;
-          break;
-        }
-      }
-    }
-
-    console.log("Using Python:", pythonBin || "python");
-
-    const py = spawn(pythonBin || "python", [pythonFile, filePath]);
-    let data = "";
-    let errorData = "";
-
-    py.stdout.on("data", (chunk) => {
-      data += chunk.toString();
-    });
-
-    py.stderr.on("data", (err) => {
-      errorData += err.toString();
-      console.error("Python STDERR:", err.toString());
-    });
-
-    py.on("error", (err) => {
-      console.error("Python spawn error:", err);
-      if (!res.headersSent) {
-        res.status(500).json({
-          status: "Prediction Error",
-          message: "Python failed to spawn: " + err.message
-        });
-      }
-    });
-
+function runLocalPrediction(filePath) {
+  return new Promise((resolve, reject) => {
+    const py = spawn(process.env.PYTHON_PATH || "python", [path.join(__dirname, "../AI/model/predict.py"), filePath]);
+    let output = "";
+    const timer = setTimeout(() => { py.kill(); reject(new Error("Inference timeout")); }, 45000);
+    py.stdout.on("data", (chunk) => { output += chunk.toString(); });
+    py.stderr.resume();
+    py.on("error", (err) => { clearTimeout(timer); reject(err); });
     py.on("close", (code) => {
-      console.log("Raw Python Output:", data);
-
-      if (res.headersSent) return;
-
+      clearTimeout(timer);
+      if (code !== 0) return reject(new Error("Local model failed"));
       try {
-        const cleanData = data.trim();
-        const jsonStart = cleanData.indexOf("{");
-        const jsonEnd = cleanData.lastIndexOf("}");
-        if (jsonStart !== -1 && jsonEnd !== -1) {
-          const jsonStr = cleanData.substring(jsonStart, jsonEnd + 1);
-          const result = JSON.parse(jsonStr);
-          return res.json(result);
-        }
-        res.status(500).json({
-          status: "Prediction Failed",
-          rawOutput: data || errorData
-        });
-      } catch (err) {
-        console.error("JSON Parse Error:", err);
-        res.status(500).json({
-          status: "Prediction Failed",
-          rawOutput: data || errorData
-        });
-      }
+        const first = output.indexOf("{"), last = output.lastIndexOf("}");
+        if (first < 0 || last < first) throw new Error("Missing JSON output");
+        resolve(JSON.parse(output.slice(first, last + 1)));
+      } catch (err) { reject(err); }
     });
+  });
+}
 
-  } catch (err) {
-    console.error("Predict route exception:", err);
-    if (!res.headersSent) {
-      res.status(500).json({
-        status: "Server Error",
-        message: err.message
-      });
+app.post("/predict", requireDoctor, (req, res, next) => {
+  if (process.env.VERCEL && !process.env.AI_API_URL) {
+    return res.status(503).json({ status: "AI Service Not Configured", message: "The prediction service is not connected yet. No analysis was performed." });
+  }
+  next();
+}, upload.single("file"), async (req, res) => {
+  if (!req.file) return res.status(400).json({ status: "No File Uploaded", message: "Select a JPEG or PNG image." });
+  try {
+    const fileBuffer = await fs.promises.readFile(req.file.path);
+    const jpeg = fileBuffer[0] === 0xff && fileBuffer[1] === 0xd8;
+    const png = fileBuffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    if (!jpeg && !png) return res.status(400).json({ status: "Invalid Image", message: "Only JPEG and PNG images are supported." });
+    let result;
+    if (process.env.AI_API_URL) {
+      const formData = new FormData();
+      formData.append("file", new Blob([fileBuffer], { type: jpeg ? "image/jpeg" : "image/png" }), jpeg ? "scan.jpg" : "scan.png");
+      const aiRes = await fetch(process.env.AI_API_URL, { method: "POST", body: formData, signal: AbortSignal.timeout(30000), redirect: "error" });
+      if (!aiRes.ok) throw new Error("Inference service returned an error");
+      result = await aiRes.json();
+    } else {
+      result = await runLocalPrediction(req.file.path);
     }
+    if (!validPrediction(result)) throw new Error("Invalid inference response");
+    res.json(result);
+  } catch (err) {
+    console.error("Prediction request failed:", err.name);
+    res.status(502).json({ status: "Prediction Failed", message: "No analysis was performed. Please try again when the AI service is available." });
+  } finally {
+    await fs.promises.unlink(req.file.path).catch(() => {});
   }
 });
 
 // Error handling middleware
 app.use((err, req, res, next) => {
-  const { status = 500, message = "Something went wrong!" } = err;
+  const status = err instanceof multer.MulterError ? (err.code === "LIMIT_FILE_SIZE" ? 413 : 400) : err.status || 500;
+  const message = status === 413 ? "Image exceeds the 4 MB upload limit." : status >= 500 ? "Something went wrong." : err.message;
+  if (req.path === "/predict") return res.status(status).json({ status: "Upload Failed", message });
   res.status(status).send(message);
 });
 
@@ -531,7 +459,7 @@ app.use((err, req, res, next) => {
 module.exports = app;
 
 // Listen when executed locally
-if (require.main === module || !process.env.VERCEL) {
+if (require.main === module && !process.env.VERCEL) {
   app.listen(port, () => {
     console.log(`Pulmo AI server listening on port ${port}`);
   });

@@ -22,7 +22,7 @@ async function sendOTP() {
       const data = await res.json();
 
       if (data.success) {
-         alert("OTP sent to your email (or check terminal for local testing)!");
+         alert("OTP generated for local testing. Check the development terminal.");
          document.getElementById("otpSection").style.display = "block";
          btn.innerText = "Resend OTP";
       } else {

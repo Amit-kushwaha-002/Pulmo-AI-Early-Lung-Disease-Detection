@@ -10,7 +10,7 @@
 
     <div id="notification"></div>
 
-    <script src="scan.js"></script>
+    <script src="scan.js" defer></script>
 
     <header>
         <div class="navbar">
@@ -51,7 +51,7 @@
   </select>
 
   <label>Upload Scan Image</label>
-  <input type="file" name="file" id="scanFile" accept="image/*" required onchange="previewScan(event)">
+  <input type="file" name="file" id="scanFile" accept="image/jpeg,image/png" required onchange="previewScan(event)">
   <img id="scanPreview" style="display:none; width:200px; margin-top:10px;">
   <br><br>
   <button type="submit">Upload & Scan</button>
@@ -78,16 +78,17 @@
 <section class="result-section">
 
     <h2>AI Analysis Result</h2>
+    <p>Research prototype. Model outputs are not medical diagnoses. Use only authorized, de-identified JPEG or PNG chest X-ray images (up to 4 MB).</p>
 
     <div class="result-box">
 
         <p id="finding"><b>Finding:</b> Waiting...</p>
 
-        <p id="probability"><b>Probability:</b> Waiting...</p>
+        <p id="probability"><b>Model output:</b> Waiting...</p>
 
         <p id="risk"><b>Risk Level:</b> Waiting...</p>
 
-        <p id="diagnosis"><b>Suggested Diagnosis:</b> Waiting...</p>
+        <p id="diagnosis"><b>Interpretation:</b> Waiting...</p>
 
     </div>
 
