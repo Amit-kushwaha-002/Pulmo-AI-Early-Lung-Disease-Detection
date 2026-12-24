@@ -46,7 +46,7 @@ try {
   cookie = verifyCookie(login);
   const profile = await req("/doctorprofile", {headers:{Cookie:cookie}});
   assert.equal(profile.status, 200);
-  assert.match(await profile.text(), new RegExp(name));
+  assert.ok((await profile.text()).includes(email), 'Authenticated profile must display the test account email');
   console.log("PASS: login and authenticated profile");
   const created = await req("/addPatient", {method:"POST", headers:{Cookie:cookie}, body:form({name:"Synthetic smoke patient " + run, dob:"2000-01-01",gender:"Other",diagnosis:"Synthetic contract test; no medical data"})});
   assert.equal(created.status, 302);
