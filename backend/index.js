@@ -98,6 +98,25 @@ app.use(express.json());
 app.use(cookieParser());
 app.use(methodOverride("_method"));
 
+// Verify the actual configured model service, not just the existence of a URL.
+let aiHealth = { state: "unavailable", expires: 0 };
+async function checkAI() {
+  if (!process.env.AI_API_URL) return process.env.VERCEL ? "not_configured" : "local_unverified";
+  if (!process.env.AI_SERVICE_TOKEN) return "token_not_configured";
+  if (Date.now() < aiHealth.expires) return aiHealth.state;
+  let state = "unavailable";
+  try {
+    const endpoint = new URL(process.env.AI_API_URL);
+    if (process.env.VERCEL && endpoint.protocol !== "https:") throw new Error("HTTPS required");
+    if (endpoint.pathname.endsWith("/predict")) endpoint.pathname = endpoint.pathname.replace(/\/predict$/, "/health");
+    const response = await fetch(endpoint, { signal: AbortSignal.timeout(8000), redirect: "error" });
+    const result = await response.json();
+    if (response.ok && result.model_loaded === true && result.authentication_configured === true) state = "connected";
+  } catch {}
+  aiHealth = { state, expires: Date.now() + 30000 };
+  return state;
+}
+
 // Operational checks; do not disclose connection strings or secret values.
 app.get(["/health", "/api/health"], async (req, res) => {
   let database = databaseConfigured() ? "unavailable" : "not_configured";
@@ -105,7 +124,7 @@ app.get(["/health", "/api/health"], async (req, res) => {
     try { await connectDB(); database = "connected"; } catch {}
   }
   const authentication = authConfigured() ? "configured" : "not_configured";
-  const ai = process.env.AI_API_URL ? (process.env.AI_SERVICE_TOKEN ? "remote_configured" : "token_not_configured") : process.env.VERCEL ? "not_configured" : "local_unverified";
+  const ai = await checkAI();
   const ready = database === "connected" && authentication === "configured";
   res.status(ready ? 200 : 503).json({ status: ready ? "ok" : "degraded", database, authentication, ai });
 });

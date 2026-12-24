@@ -1,0 +1,19 @@
+{
+  "source": "AI/model/lung_model.h5",
+  "source_sha256": "87ceb165b4d61fd7d9fdbf4fec6202af3af6782dd0ee20d49705794f55d88823",
+  "tflite_sha256": "8515f7afd8fa793cfebb18e5d34302a3f7b57b7945d07d8be7547fed4ef9c5d8",
+  "format": "float32-tflite",
+  "input_shape": [
+    1,
+    224,
+    224,
+    3
+  ],
+  "output_shape": [
+    1,
+    14
+  ],
+  "parity_test_cases": 8,
+  "max_absolute_difference": 1.245737075805664e-05,
+  "parity_verified": true
+}

@@ -1,14 +1,38 @@
 {
   "version": 2,
-  "functions": {
-    "api/index.js": {
-      "includeFiles": "backend/**"
-    }
-  },
-  "rewrites": [
+  "builds": [
     {
-      "source": "/(.*)",
-      "destination": "/api/index.js"
+      "src": "api/index.js",
+      "use": "@vercel/node",
+      "config": {
+        "includeFiles": [
+          "backend/views/**",
+          "backend/public/**"
+        ]
+      }
+    },
+    {
+      "src": "backend/api/inference.py",
+      "use": "@vercel/python",
+      "config": {
+        "includeFiles": [
+          "backend/api/model/**"
+        ]
+      }
+    }
+  ],
+  "routes": [
+    {
+      "src": "/api/inference/?",
+      "dest": "/backend/api/inference.py"
+    },
+    {
+      "src": "/backend/api/inference.py",
+      "dest": "/backend/api/inference.py"
+    },
+    {
+      "src": "/(.*)",
+      "dest": "/api/index.js"
     }
   ]
 }
