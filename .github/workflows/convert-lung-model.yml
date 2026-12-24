@@ -1,0 +1,68 @@
+name: Convert trained lung model to LiteRT
+on:
+  push:
+    branches:
+      - deploy/lite-inference
+    paths:
+      - AI/model/lung_model.h5
+      - AI/convert_lite.py
+      - .github/workflows/convert-lung-model.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pulmo-model-conversion
+  cancel-in-progress: false
+jobs:
+  convert:
+    if: github.ref == 'refs/heads/deploy/lite-inference'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Convert original model and verify output parity
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install "tensorflow-cpu==2.20.0" "ai-edge-litert==2.1.0"
+          .venv/bin/python AI/convert_lite.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-lite-model
+          path: AI-lite/model/
+          retention-days: 1
+          if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/heads/deploy/lite-inference'
+    needs: convert
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: deploy/lite-inference
+          fetch-depth: 1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-lite-model
+          path: AI-lite/model
+      - name: Verify hashes and commit generated model to conversion branch
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          p=pathlib.Path("AI-lite/model")
+          m=json.loads((p/"manifest.json").read_text())
+          assert m["parity_verified"] and m["parity_test_cases"] == 8
+          assert hashlib.sha256(pathlib.Path("AI/model/lung_model.h5").read_bytes()).hexdigest()==m["source_sha256"]
+          assert hashlib.sha256((p/"lung_model.tflite").read_bytes()).hexdigest()==m["tflite_sha256"]
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add AI-lite/model/lung_model.tflite AI-lite/model/manifest.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Publish verified float32 LiteRT lung model"
+          git push origin HEAD:refs/heads/deploy/lite-inference
